@@ -85,9 +85,10 @@ jobs:
       - name: Сборка лаунчера (x64)
         if: steps.ver.outputs.skip != 'true'
         run: |
+          (cd launcher && x86_64-w64-mingw32-windres FirefoxPP.rc -O coff -o ../icon.o)
           x86_64-w64-mingw32-g++ -std=c++17 -O2 -s -municode -mwindows \
             -static -static-libgcc -static-libstdc++ \
-            -o FirefoxPP.exe launcher/FirefoxPP.cpp \
+            -o FirefoxPP.exe launcher/FirefoxPP.cpp icon.o \
             -lole32 -luuid -lshell32 -luser32
 
       - name: Сборка портативного пакета
@@ -99,8 +100,10 @@ jobs:
           mkdir -p "$D/core/defaults/pref" "$D/core/distribution"
           cp config/autoconfig.js "$D/core/defaults/pref/autoconfig.js"
           cp config/firefoxpp.cfg "$D/core/firefoxpp.cfg"
+          cp config/ffpp-ui.js "$D/core/ffpp-ui.js"
           cp config/policies.json "$D/core/distribution/policies.json"
           cp FirefoxPP.exe config/FirefoxPP.ini "$D/"
+          cp assets/firefoxpp.svg "$D/firefoxpp.svg"
           cd pkg
           zip -qr9 "../FirefoxPP-x64-${{ steps.ver.outputs.ver }}-${CHANNEL}-${LANG_CODE}.zip" FirefoxPP
           cd ..
@@ -124,5 +127,5 @@ jobs:
           gh release create "${{ steps.ver.outputs.tag }}" \
             FirefoxPP-x64-*.zip SHA256SUMS.txt \
             --title "FirefoxPP ${{ steps.ver.outputs.ver }} (${CHANNEL}, ${LANG_CODE}, x64)" \
-            --notes "Портативный Firefox ${{ steps.ver.outputs.ver }} x64 с функциями в стиле Chrome++. Распакуйте архив и запустите FirefoxPP.exe. Настройки — в FirefoxPP.ini. Для обновления скачайте новый архив и перенесите папку Data." \
+            --notes "Портативный Firefox ${{ steps.ver.outputs.ver }} x64 с функциями в стиле Chrome++. Распакуйте архив и запустите FirefoxPP.exe. Настройки — в about:preferences → Firefox++ или в FirefoxPP.ini. Для обновления скачайте новый архив и перенесите папку Data." \
             $PRE
