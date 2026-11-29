@@ -1,0 +1,128 @@
+name: Build FirefoxPP (x64)
+
+on:
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: "Канал Firefox"
+        type: choice
+        default: release
+        options: [release, esr, beta, devedition]
+      lang:
+        description: "Локаль (ru, en-US, de, ...)"
+        type: string
+        default: ru
+      force:
+        description: "Пересобрать, даже если эта версия уже выпущена"
+        type: boolean
+        default: false
+  schedule:
+    - cron: "17 5 * * *"   # ежедневная проверка новой версии
+
+permissions:
+  contents: write
+
+env:
+  CHANNEL: ${{ inputs.channel || 'release' }}
+  LANG_CODE: ${{ inputs.lang || 'ru' }}
+  FORCE: ${{ inputs.force || 'false' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Установка инструментов
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y mingw-w64 p7zip-full zip
+
+      - name: Определение версии Firefox
+        id: ver
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          case "$CHANNEL" in
+            release)    P=firefox-latest-ssl ;;
+            esr)        P=firefox-esr-latest-ssl ;;
+            beta)       P=firefox-beta-latest-ssl ;;
+            devedition) P=firefox-devedition-latest-ssl ;;
+            *) echo "Неизвестный канал: $CHANNEL"; exit 1 ;;
+          esac
+          URL="https://download.mozilla.org/?product=${P}&os=win64&lang=${LANG_CODE}"
+          FINAL=$(curl -sIL -o /dev/null -w '%{url_effective}' "$URL")
+          VER=$(echo "$FINAL" | sed -E 's#.*/releases/([^/]+)/win64/.*#\1#')
+          if [ -z "$VER" ] || [[ "$VER" == */* ]]; then
+            echo "Не удалось определить версию из: $FINAL"; exit 1
+          fi
+          TAG="fx-${VER}-${CHANNEL}-${LANG_CODE}"
+          echo "url=$URL"   >> "$GITHUB_OUTPUT"
+          echo "ver=$VER"   >> "$GITHUB_OUTPUT"
+          echo "tag=$TAG"   >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            if [ "$FORCE" = "true" ]; then
+              gh release delete "$TAG" --cleanup-tag -y
+              echo "skip=false" >> "$GITHUB_OUTPUT"
+            else
+              echo "Релиз $TAG уже существует — пропускаю."
+              echo "skip=true" >> "$GITHUB_OUTPUT"
+            fi
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Скачивание установщика Mozilla
+        if: steps.ver.outputs.skip != 'true'
+        run: curl -fL --retry 3 -o setup.exe "${{ steps.ver.outputs.url }}"
+
+      - name: Распаковка (core/)
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          7z x setup.exe -oextract -y > /dev/null
+          test -f extract/core/firefox.exe
+
+      - name: Сборка лаунчера (x64)
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          x86_64-w64-mingw32-g++ -std=c++17 -O2 -s -municode -mwindows \
+            -static -static-libgcc -static-libstdc++ \
+            -o FirefoxPP.exe launcher/FirefoxPP.cpp \
+            -lole32 -luuid -lshell32 -luser32
+
+      - name: Сборка портативного пакета
+        if: steps.ver.outputs.skip != 'true'
+        run: |
+          D=pkg/FirefoxPP
+          mkdir -p "$D"
+          cp -r extract/core "$D/core"
+          mkdir -p "$D/core/defaults/pref" "$D/core/distribution"
+          cp config/autoconfig.js "$D/core/defaults/pref/autoconfig.js"
+          cp config/firefoxpp.cfg "$D/core/firefoxpp.cfg"
+          cp config/policies.json "$D/core/distribution/policies.json"
+          cp FirefoxPP.exe config/FirefoxPP.ini "$D/"
+          cd pkg
+          zip -qr9 "../FirefoxPP-x64-${{ steps.ver.outputs.ver }}-${CHANNEL}-${LANG_CODE}.zip" FirefoxPP
+          cd ..
+          sha256sum FirefoxPP-x64-*.zip > SHA256SUMS.txt
+
+      - uses: actions/upload-artifact@v4
+        if: steps.ver.outputs.skip != 'true'
+        with:
+          name: FirefoxPP-x64
+          path: |
+            FirefoxPP-x64-*.zip
+            SHA256SUMS.txt
+
+      - name: Публикация релиза
+        if: steps.ver.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PRE=""
+          if [ "$CHANNEL" = "beta" ] || [ "$CHANNEL" = "devedition" ]; then PRE="--prerelease"; fi
+          gh release create "${{ steps.ver.outputs.tag }}" \
+            FirefoxPP-x64-*.zip SHA256SUMS.txt \
+            --title "FirefoxPP ${{ steps.ver.outputs.ver }} (${CHANNEL}, ${LANG_CODE}, x64)" \
+            --notes "Портативный Firefox ${{ steps.ver.outputs.ver }} x64 с функциями в стиле Chrome++. Распакуйте архив и запустите FirefoxPP.exe. Настройки — в FirefoxPP.ini. Для обновления скачайте новый архив и перенесите папку Data." \
+            $PRE
