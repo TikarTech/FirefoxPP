@@ -23,6 +23,10 @@ typedef std::map<std::wstring, std::wstring> Ini;
 
 static std::wstring g_root;    // папка лаунчера
 static std::wstring g_ffPath;  // <root>\core\firefox.exe
+static Ini g_ini;              // актуальные настройки (перечитываются при изменении файла)
+static std::wstring g_iniPath;
+static FILETIME g_iniTime = {0, 0};
+static bool g_hkOn = false;
 
 // ---------------------------------------------------------------- строки
 
@@ -305,6 +309,34 @@ static bool parseHotkey(const std::wstring& s, UINT& mod, UINT& vk) {
     return vk != 0;
 }
 
+// ---------------------------------------------------------------- live-перечитывание INI (boss_key)
+
+static FILETIME getIniTime() {
+    WIN32_FILE_ATTRIBUTE_DATA d;
+    FILETIME ft = {0, 0};
+    if (GetFileAttributesExW(g_iniPath.c_str(), GetFileExInfoStandard, &d)) ft = d.ftLastWriteTime;
+    return ft;
+}
+
+static void applyBossKey() {
+    if (g_hkOn) { UnregisterHotKey(nullptr, 1); g_hkOn = false; }
+    UINT mod = 0, vk = 0;
+    std::wstring boss = iniGet(g_ini, L"general.boss_key", L"");
+    if (!boss.empty() && parseHotkey(boss, mod, vk))
+        g_hkOn = RegisterHotKey(nullptr, 1, mod | MOD_NOREPEAT, vk) != FALSE;
+}
+
+// Настройки меняются из about:preferences -> Firefox++, поэтому следим за файлом.
+static void checkIni() {
+    FILETIME ft = getIniTime();
+    if (CompareFileTime(&ft, &g_iniTime) == 0) return;
+    g_iniTime = ft;
+    Ini ni = parseIni(readTextFile(g_iniPath));
+    if (ni.empty()) return;  // файл в процессе записи
+    g_ini = ni;
+    applyBossKey();
+}
+
 // ---------------------------------------------------------------- цикл сообщений
 
 static void pumpMessages() {
@@ -321,9 +353,10 @@ static void pumpMessages() {
 
 static void waitHandle(HANDLE h) {
     for (;;) {
-        DWORD r = MsgWaitForMultipleObjects(1, &h, FALSE, INFINITE, QS_ALLINPUT);
+        DWORD r = MsgWaitForMultipleObjects(1, &h, FALSE, 1000, QS_ALLINPUT);
         if (r == WAIT_OBJECT_0) break;
         if (r == WAIT_OBJECT_0 + 1) pumpMessages();
+        else if (r == WAIT_TIMEOUT) checkIni();
         else break;
     }
 }
@@ -364,7 +397,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         return 1;
     }
 
-    Ini ini = parseIni(readTextFile(iniPath));
+    g_iniPath = iniPath;
+    g_ini = parseIni(readTextFile(iniPath));
+    g_iniTime = getIniTime();
+    Ini& ini = g_ini;
 
     std::wstring dataDir = expandPath(iniGet(ini, L"general.data_dir", L"%app%\\Data\\profile"));
     if (dataDir.empty()) dataDir = g_root + L"\\Data\\profile";
@@ -410,10 +446,7 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
 
     runList(iniGet(ini, L"general.launch_on_startup", L""), 0);
 
-    UINT mod = 0, vk = 0;
-    bool hk = false;
-    std::wstring boss = iniGet(ini, L"general.boss_key", L"");
-    if (!boss.empty() && parseHotkey(boss, mod, vk)) hk = RegisterHotKey(nullptr, 1, mod | MOD_NOREPEAT, vk) != FALSE;
+    applyBossKey();
 
     if (!startFirefox(pi)) {
         MessageBoxW(nullptr, L"Не удалось запустить Firefox.", L"FirefoxPP", MB_ICONERROR);
@@ -434,9 +467,10 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, LPWSTR, int) {
         if (!h) break;
     }
 
-    if (hk) UnregisterHotKey(nullptr, 1);
+    if (g_hkOn) UnregisterHotKey(nullptr, 1);
     if (g_bossOn) setMute(false);
 
+    checkIni();
     runList(iniGet(ini, L"general.launch_on_exit", L""), 120000);
 
     CoUninitialize();
